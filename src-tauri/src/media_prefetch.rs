@@ -207,6 +207,7 @@ pub(crate) fn on_segment_access(url: &str) {
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
+    target_os = "android",
     test
 ))]
 pub(crate) fn is_tracked_segment(url: &str) -> bool {
