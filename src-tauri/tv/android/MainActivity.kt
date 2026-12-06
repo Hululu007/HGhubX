@@ -1,6 +1,9 @@
 package com.hghubx.tv
 
+import android.content.Context
 import android.content.Intent
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -16,6 +19,7 @@ import androidx.core.view.WindowInsetsCompat
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import org.json.JSONArray
 import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
@@ -156,6 +160,25 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  private fun audioDeviceTypeName(type: Int): String = when (type) {
+    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+    AudioDeviceInfo.TYPE_WIRED_HEADSET -> "wired_headset"
+    AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "headphones"
+    AudioDeviceInfo.TYPE_LINE_ANALOG -> "line_analog"
+    AudioDeviceInfo.TYPE_LINE_DIGITAL -> "spdif"
+    AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "bt_sco"
+    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "bt_a2dp"
+    AudioDeviceInfo.TYPE_HDMI -> "hdmi"
+    AudioDeviceInfo.TYPE_HDMI_ARC -> "hdmi_arc"
+    AudioDeviceInfo.TYPE_USB_DEVICE -> "usb"
+    AudioDeviceInfo.TYPE_AUX_LINE -> "aux"
+    22 -> "usb_headset"
+    26 -> "ble_headset"
+    27 -> "ble_speaker"
+    29 -> "hdmi_earc"
+    else -> "type_$type"
+  }
+
   inner class TvAppBridge {
     @JavascriptInterface
     fun moveToBackground(): Boolean {
@@ -166,6 +189,42 @@ class MainActivity : TauriActivity() {
         } catch (_: Throwable) {}
       }
       return true
+    }
+
+    @JavascriptInterface
+    fun getAudioHardwareInfo(): String {
+      return try {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val root = JSONObject()
+        root.put("sdkInt", Build.VERSION.SDK_INT)
+        root.put("sampleRate", audio?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE) ?: "")
+        root.put("framesPerBuffer", audio?.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER) ?: "")
+        val devices = JSONArray()
+        if (audio != null) {
+          val outs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+          for (dev in outs) {
+            val item = JSONObject()
+            item.put("type", audioDeviceTypeName(dev.type))
+            val rates = dev.sampleRates
+            if (rates != null && rates.isNotEmpty()) {
+              val arr = JSONArray()
+              for (r in rates) arr.put(r)
+              item.put("rates", arr)
+            }
+            val counts = dev.channelCounts
+            if (counts != null && counts.isNotEmpty()) {
+              val arr = JSONArray()
+              for (c in counts) arr.put(c)
+              item.put("channels", arr)
+            }
+            devices.put(item)
+          }
+        }
+        root.put("devices", devices)
+        root.toString()
+      } catch (_: Throwable) {
+        "{}"
+      }
     }
   }
 
@@ -201,6 +260,7 @@ class MainActivity : TauriActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    volumeControlStream = AudioManager.STREAM_MUSIC
     captureDeepLink(intent)
 
     try {

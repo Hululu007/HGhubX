@@ -15,10 +15,14 @@ import {
   formatLogSize,
   initPlaybackLog,
   LOG_LIMIT_TIERS,
+  parseWebViewEngineInfo,
+  readAndroidAudioHardwareInfo,
   refreshPlaybackLogStatus,
   setPlaybackLog,
   setPlaybackLogLimit,
+  usePlaybackAudioSummary,
   usePlaybackLog,
+  type AndroidAudioHardwareInfo,
 } from "../shared/diagnostics/playbackDiagnostics";
 import {
   BUILTIN_METAS,
@@ -214,6 +218,8 @@ export default memo(function SettingsPage({
   const pin = useTvPin();
   const updater = useTvUpdater();
   const playbackLog = usePlaybackLog();
+  const audioSummary = usePlaybackAudioSummary();
+  const [audioHw, setAudioHw] = useState<AndroidAudioHardwareInfo | null>(() => readAndroidAudioHardwareInfo());
 
   const showInfo = useCallback((text: string) => {
     setToast(text ? { text, isError: false } : null);
@@ -326,6 +332,7 @@ export default memo(function SettingsPage({
     if (group === "network") {
       void refreshCache();
       void refreshPlaybackLogStatus();
+      setAudioHw(readAndroidAudioHardwareInfo());
     }
   }, [group, active, allowLines, readMirrors, refreshCache, refreshSources]);
 
@@ -637,6 +644,38 @@ export default memo(function SettingsPage({
                   </button>
                 </div>
               )}
+
+              <div className="tv-pref-card tv-pref-toggle-row" data-tv-region="native-hls-toggle">
+                <div className="tv-pref-toggle-copy">
+                  <h3 id="tv-native-hls-label">{tr("tv.nativeHls")}</h3>
+                  <p className="tv-pref-effect">{tr("tv.nativeHlsDesc")}</p>
+                </div>
+                <button
+                  role="switch"
+                  aria-labelledby="tv-native-hls-label"
+                  aria-checked={playback.nativeHls}
+                  data-tv-focus="native-hls"
+                  onClick={() => updatePlayback({ nativeHls: !playback.nativeHls })}
+                >
+                  {playback.nativeHls ? tr("common.enabled") : tr("common.disabled")}
+                </button>
+              </div>
+
+              <div className="tv-pref-card tv-pref-toggle-row" data-tv-region="compat-audio-toggle">
+                <div className="tv-pref-toggle-copy">
+                  <h3 id="tv-compat-audio-label">{tr("tv.compatAudio")}</h3>
+                  <p className="tv-pref-effect">{tr("tv.compatAudioDesc")}</p>
+                </div>
+                <button
+                  role="switch"
+                  aria-labelledby="tv-compat-audio-label"
+                  aria-checked={playback.compatAudio}
+                  data-tv-focus="compat-audio"
+                  onClick={() => updatePlayback({ compatAudio: !playback.compatAudio })}
+                >
+                  {playback.compatAudio ? tr("common.enabled") : tr("common.disabled")}
+                </button>
+              </div>
 
               <div className="tv-pref-card tv-pref-toggle-row" data-tv-region="oled-guard-toggle">
                 <div className="tv-pref-toggle-copy">
@@ -1269,6 +1308,64 @@ export default memo(function SettingsPage({
                   {tr("tv.logPath", playbackLog.path)}
                 </p>
               )}
+
+              {(() => {
+                const engineLabel =
+                  audioSummary.engine === "native-hls" ? tr("tv.audioDiagEngineNativeHls")
+                  : audioSummary.engine === "hls.js" ? tr("tv.audioDiagEngineHls")
+                  : audioSummary.engine === "native" ? tr("tv.audioDiagEngineDirect")
+                  : tr("tv.audioDiagEngineNone");
+                const compatLabel =
+                  audioSummary.compatAudio === "on" ? tr("tv.audioDiagCompatOn")
+                  : audioSummary.compatAudio === "pending" ? tr("tv.audioDiagCompatPending")
+                  : audioSummary.compatAudio === "unsupported" ? tr("tv.audioDiagCompatUnsupported")
+                  : tr("tv.audioDiagCompatOff");
+                const playbackText = [
+                  engineLabel,
+                  ...(audioSummary.nativeHlsFallback ? [tr("tv.audioDiagEngineFallback")] : []),
+                  `${tr("tv.compatAudio")}: ${compatLabel}`,
+                ].join(" · ");
+                const codecParts: string[] = [];
+                if (audioSummary.hlsAudioCodec) {
+                  codecParts.push(
+                    audioSummary.hlsAudioLevelCodec && audioSummary.hlsAudioLevelCodec !== audioSummary.hlsAudioCodec
+                      ? `${audioSummary.hlsAudioCodec} (${audioSummary.hlsAudioLevelCodec})`
+                      : audioSummary.hlsAudioCodec,
+                  );
+                }
+                if (audioSummary.hlsAudioSampleRate) codecParts.push(`${audioSummary.hlsAudioSampleRate} Hz`);
+                if (audioSummary.hlsAudioChannels) codecParts.push(`${audioSummary.hlsAudioChannels}ch`);
+                if (audioSummary.audioContextRate) {
+                  codecParts.push(
+                    `AudioContext ${audioSummary.audioContextRate} Hz${audioSummary.audioContextState ? ` (${audioSummary.audioContextState})` : ""}`,
+                  );
+                }
+                const codecText = codecParts.length ? codecParts.join(" · ") : "—";
+                const clockText = audioSummary.measuredClockRatio !== null
+                  ? `${audioSummary.measuredClockRatio.toFixed(2)}× (${audioSummary.playbackRate}×)`
+                  : tr("tv.audioDiagClockPending");
+                const hwParts: string[] = [];
+                if (audioHw?.sdkInt) hwParts.push(`API ${audioHw.sdkInt}`);
+                const webViewEngine = parseWebViewEngineInfo();
+                if (webViewEngine) hwParts.push(webViewEngine);
+                if (audioHw?.sampleRate) {
+                  hwParts.push(`${audioHw.sampleRate} Hz${audioHw.framesPerBuffer ? ` / ${audioHw.framesPerBuffer}f` : ""}`);
+                }
+                if (audioHw?.devices?.length) {
+                  const devTypes = [...new Set(audioHw.devices.map((d) => d.type))].slice(0, 4);
+                  if (devTypes.length) hwParts.push(devTypes.join(", "));
+                }
+                const hardwareText = hwParts.length ? hwParts.join(" · ") : "—";
+                return (
+                  <div className="tv-pref-card tv-settings-stack-gap" data-tv-audio-diag="1">
+                    <h3>{tr("tv.audioDiagTitle")}</h3>
+                    <p className="tv-pref-effect">{tr("tv.audioDiagPlayback", playbackText)}</p>
+                    <p className="tv-pref-effect">{tr("tv.audioDiagCodec", codecText)}</p>
+                    <p className="tv-pref-effect">{tr("tv.audioDiagClock", clockText)}</p>
+                    <p className="tv-pref-effect">{tr("tv.audioDiagHardware", hardwareText)}</p>
+                  </div>
+                );
+              })()}
             </>
           )}
 

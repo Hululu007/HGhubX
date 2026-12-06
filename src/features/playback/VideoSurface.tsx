@@ -5,7 +5,7 @@ import { isIos, isLinuxWebKit, isMobile, isPictureEnhanceSupported, platform } f
 import { PageCoveredContext } from "../../shared/model/pageVisibility";
 import { connectNativeMedia, playbackSource } from "./mediaTransport";
 import { hlsErrorMessage, mediaErrorMessage } from "./mediaErrors";
-import { mediaHost, mediaResource, observeHls, registerHlsVersion, usePlayerDiagnostics } from "../../shared/diagnostics/playbackDiagnostics";
+import { mediaHost, mediaResource, observeHls, registerHlsVersion, updatePlaybackAudioSummary, usePlayerDiagnostics } from "../../shared/diagnostics/playbackDiagnostics";
 import { usePlaybackActivity } from "./usePlaybackActivity";
 import { finishIosUnmute, prepareIosUnmute, syncIosWebAudioSession } from "./mediaSession";
 import { isNativePipActive, subscribeNativePip } from "./nativePip";
@@ -25,6 +25,7 @@ import type {
   Toast,
 } from "../../shared/model/store";
 import { disposeBalanceVolume, setBalanceVolume } from "./balanceVolume";
+import { disposeCompatAudio, setCompatAudio } from "./compatAudio";
 import { tr } from "../../shared/i18n";
 
 const OUTRO_COUNTDOWN_SECS = 5;
@@ -113,6 +114,8 @@ export type VideoHandle = {
 type Props = {
   src: string;
   preferDirect?: boolean;
+  /** Opt-in native HLS playback bypassing hls.js MSE (with automatic fallback to hls.js on failure). */
+  preferNativeHls?: boolean;
   poster?: string;
   autoPlay?: boolean;
   active?: boolean;
@@ -133,6 +136,8 @@ type Props = {
   pictureEnhancement?: { enabled: boolean; strength?: EnhanceStrength };
   /** App-level volume leveling; the Settings toggle wires it into the Web Audio chain. */
   balanceVolume?: boolean;
+  /** Opt-in stereo Web Audio resampling path for TV/WebView audio clock compatibility. */
+  compatAudio?: boolean;
   /** Settings-driven skip mode: `"intro"` for single/final episodes, `"both"` when a next episode exists. */
   skipTiming?: "intro" | "both";
   skipIntroSecs?: number;
@@ -160,6 +165,7 @@ type Props = {
   onSeeked?: () => void;
   onEnded?: () => void;
   onError?: (msg: string) => void;
+  onNativeHlsFallback?: () => void;
   onClearError?: () => void;
   onClick?: () => void;
   className?: string;
@@ -168,12 +174,12 @@ type Props = {
 /** 只负责「播」：hls.js + video 元素，控制条由外层渲染。 */
 const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   {
-    src, preferDirect = false, poster, autoPlay = true, active = true, backgroundPlay = false, fadeIn = true, videoElementRef,
+    src, preferDirect = false, preferNativeHls = false, poster, autoPlay = true, active = true, backgroundPlay = false, fadeIn = true, videoElementRef,
     measurementKey = src, enhancementKey, diagnosticContext = {}, muted = false, loop = false, fit = "contain",
-    volume = 1, rate = 1, ambientGlow = false, pictureEnhancement, balanceVolume = false,
+    volume = 1, rate = 1, ambientGlow = false, pictureEnhancement, balanceVolume = false, compatAudio = false,
     skipTiming, skipIntroSecs = 0, skipOutroSecs = 0, initialStartTime, initialStartKey, initialStartDuration,
     srTestOptions, onToast,
-    onTime, onDuration, onSize, onPlay, onPlaying, onPause, onWaiting, onSeeked, onEnded, onError, onClearError, onClick, className = "",
+    onTime, onDuration, onSize, onPlay, onPlaying, onPause, onWaiting, onSeeked, onEnded, onError, onNativeHlsFallback, onClearError, onClick, className = "",
   },
   ref,
 ) {
@@ -196,6 +202,14 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   const consumedStartKeyRef = useRef("");
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
+  const onNativeHlsFallbackRef = useRef(onNativeHlsFallback);
+  onNativeHlsFallbackRef.current = onNativeHlsFallback;
+  const nativeHlsFallbackSrcRef = useRef("");
+  const tryingNativeHlsRef = useRef(false);
+  const [nativeHlsFallbackRev, setNativeHlsFallbackRev] = useState(0);
+  if (!preferNativeHls && nativeHlsFallbackSrcRef.current) {
+    nativeHlsFallbackSrcRef.current = "";
+  }
   const reportedSizeRef = useRef({ key: "", w: 0, h: 0 });
   const reportedDurationRef = useRef(0);
   const measurementRef = useRef({ key: measurementKey, onSize });
@@ -439,7 +453,16 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
 
   useEffect(() => {
     const video = videoRef.current;
-    return () => disposeBalanceVolume(video);
+    if (!video) return;
+    setCompatAudio(video, compatAudio && active && !balanceVolume);
+  }, [compatAudio, balanceVolume, active]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    return () => {
+      disposeBalanceVolume(video);
+      disposeCompatAudio(video);
+    };
   }, []);
 
   useEffect(() => {
@@ -498,8 +521,23 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     if (hlsRef.current) { hlsRef.current.destroy(); hlsRef.current = null; }
 
     let disposed = false;
-    const source = playbackSource(src, canUseHlsJs(), preferDirect);
+    const effectivePreferNativeHls = Boolean(preferNativeHls && nativeHlsFallbackSrcRef.current !== src);
+    const source = playbackSource(src, canUseHlsJs(), preferDirect, effectivePreferNativeHls);
+    const tryingNativeHls = Boolean(effectivePreferNativeHls && source.engine === "native" && source.route.startsWith("/hls"));
+    tryingNativeHlsRef.current = tryingNativeHls;
     let disconnectNative: (() => void) | undefined;
+
+    updatePlaybackAudioSummary({
+      engine: source.engine === "hls.js" ? "hls.js" : tryingNativeHls ? "native-hls" : "native",
+      hlsAudioCodec: null,
+      hlsAudioLevelCodec: null,
+      hlsAudioSampleRate: null,
+      hlsAudioChannels: null,
+      playbackRate: rate,
+      measuredClockRatio: null,
+      measuredSamples: 0,
+      nativeHlsFallback: Boolean(preferNativeHls && !effectivePreferNativeHls),
+    });
 
     /* 换源时先把音量/倍速套回去：hls 重新 attach 后浏览器会把它们重置成默认值 */
     const applySettings = () => {
@@ -520,11 +558,22 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
 
     const attachNative = () => {
       if (disposed || latestSource.current !== src || videoRef.current !== video) return;
-      trace("source.load", { engine: "native", auto_play: autoPlay, resource: mediaResource(src), host: mediaHost(src) });
+      trace("source.load", { engine: tryingNativeHls ? "native-hls" : "native", auto_play: autoPlay, resource: mediaResource(src), host: mediaHost(src) });
       disconnectNative = connectNativeMedia(video, { ...source, engine: "native" }, {
         isCurrent: () => !disposed && latestSource.current === src && videoRef.current === video,
         onReady: () => { if (activity.isPlayWanted() && !resume) activity.play("native_autoplay", true); },
-        onError: message => { trace("source.transport_error"); onError?.(message); },
+        onError: message => {
+          trace("source.transport_error");
+          if (tryingNativeHlsRef.current && canUseHlsJs()) {
+            nativeHlsFallbackSrcRef.current = src;
+            tryingNativeHlsRef.current = false;
+            trace("source.native_hls_fallback", { reason: "transport", resource: mediaResource(src) });
+            onNativeHlsFallbackRef.current?.();
+            setNativeHlsFallbackRev(v => v + 1);
+            return;
+          }
+          onError?.(message);
+        },
       });
     };
 
@@ -640,6 +689,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
 
     return () => {
       disposed = true;
+      tryingNativeHlsRef.current = false;
       const releasingCovered = suspendedRef.current && latestSource.current === src;
       if (releasingCovered) proxyRecovery.stash("page_covered");
       attachedSource.current = null;
@@ -656,7 +706,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [src, preferDirect, proxyRecovery.revision, suspended]);
+  }, [src, preferDirect, preferNativeHls, nativeHlsFallbackRev, proxyRecovery.revision, suspended]);
 
   useLayoutEffect(() => { recoveryRef.current?.activityChanged(); }, [activity.active]);
 
@@ -668,7 +718,10 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
 
   useEffect(() => { applyMutedRef.current(muted); }, [muted]);
   useEffect(() => { if (videoRef.current) videoRef.current.volume = effectiveVolume; }, [effectiveVolume]);
-  useEffect(() => { if (videoRef.current) videoRef.current.playbackRate = rate; }, [rate]);
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.playbackRate = rate;
+    updatePlaybackAudioSummary({ playbackRate: rate });
+  }, [rate]);
 
   const reapply = (v: HTMLVideoElement) => {
     v.volume = effectiveVolume;
@@ -678,6 +731,15 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
 
   const handleVideoError = () => {
     if (hlsRef.current || suspendedRef.current) return;
+    if (attachedSource.current === latestSource.current && tryingNativeHlsRef.current && canUseHlsJs()) {
+      const failedSrc = latestSource.current;
+      nativeHlsFallbackSrcRef.current = failedSrc;
+      tryingNativeHlsRef.current = false;
+      trace("source.native_hls_fallback", { reason: "media_error", code: videoRef.current?.error?.code ?? null, resource: mediaResource(failedSrc) });
+      onNativeHlsFallbackRef.current?.();
+      setNativeHlsFallbackRev(v => v + 1);
+      return;
+    }
     onError?.(mediaErrorMessage(videoRef.current?.error ?? null));
   };
 

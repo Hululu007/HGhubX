@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { isLinuxWebKit, LOCAL, platform, playlist } from "../../shared/api/api";
 import { tr } from "../../shared/i18n";
 
-type PlaybackSource = { engine: "hls.js" | "native"; url: string; route: string };
+type PlaybackSource = { engine: "hls.js" | "native"; url: string; route: string; useLoopback?: boolean };
 
 const DIRECT_MEDIA_EXT_RE = /\.(?:mp4|m4v|webm|mov|ogv)$/i;
 const HLS_PLAYLIST_EXT_RE = /\.(?:m3u8|m3u)$/i;
@@ -26,7 +26,12 @@ export function isDirectMediaUrl(src: string, preferDirect = false): boolean {
 }
 
 /** Only our own media routes carry a wrapped upstream URL. An upstream ?u= is opaque. */
-export function playbackSource(src: string, hlsSupported: boolean, preferDirect = false): PlaybackSource {
+export function playbackSource(
+  src: string,
+  hlsSupported: boolean,
+  preferDirect = false,
+  preferNativeHls = false,
+): PlaybackSource {
   let route = "";
   let direct = false;
   try {
@@ -40,13 +45,15 @@ export function playbackSource(src: string, hlsSupported: boolean, preferDirect 
     direct = isDirectMediaUrl(src, preferDirect);
     const url = direct ? `${LOCAL}/seg?u=${encodeURIComponent(src)}` : playlist(src);
     route = url.slice(LOCAL.length);
-    return { engine: hlsSupported && !direct ? "hls.js" : "native", url, route };
   }
   const url = `${LOCAL}${route}`;
+  if (preferNativeHls && !direct) {
+    return { engine: "native", url, route, useLoopback: platform === "android" };
+  }
   return { engine: hlsSupported && !direct ? "hls.js" : "native", url, route };
 }
 
-/** Native AVFoundation cannot fetch WKURLSchemeHandler's hg:// resources. */
+/** Native AVFoundation (iOS) and opt-in Android native HLS cannot fetch WebView custom schemes. */
 export function connectNativeMedia(video: HTMLVideoElement, source: PlaybackSource, callbacks: {
   isCurrent: () => boolean;
   onReady: () => void;
@@ -67,8 +74,8 @@ export function connectNativeMedia(video: HTMLVideoElement, source: PlaybackSour
     video.src = url;
     callbacks.onReady();
   };
-  if (platform === "ios") {
-    // Ask only when native playback needs it. Each attempt can retry a failed server start.
+  if (platform === "ios" || source.useLoopback) {
+    // Ask only when native playback needs the loopback bridge. Each attempt can retry a failed server start.
     void invoke<string>("media_http_origin").then(origin => {
       if (!current()) return;
       const parsed = new URL(origin);

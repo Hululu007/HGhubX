@@ -119,6 +119,115 @@ function publish(next: Partial<Snapshot>) {
   listeners.forEach(fn => fn());
 }
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
+export type CompatAudioState = "off" | "pending" | "on" | "unsupported";
+export type PlaybackAudioSummary = {
+  engine: "none" | "hls.js" | "native-hls" | "native";
+  compatAudio: CompatAudioState;
+  audioContextRate: number | null;
+  audioContextState: string | null;
+  hlsAudioCodec: string | null;
+  hlsAudioLevelCodec: string | null;
+  hlsAudioSampleRate: number | null;
+  hlsAudioChannels: number | null;
+  playbackRate: number;
+  measuredClockRatio: number | null;
+  measuredSamples: number;
+  nativeHlsFallback: boolean;
+  updatedAt: number;
+};
+
+export type AndroidAudioDeviceHardware = {
+  type: string;
+  rates?: number[];
+  channels?: number[];
+};
+
+export type AndroidAudioHardwareInfo = {
+  sdkInt: number | null;
+  sampleRate: string;
+  framesPerBuffer: string;
+  devices: AndroidAudioDeviceHardware[];
+};
+
+let audioSummary: PlaybackAudioSummary = {
+  engine: "none",
+  compatAudio: "off",
+  audioContextRate: null,
+  audioContextState: null,
+  hlsAudioCodec: null,
+  hlsAudioLevelCodec: null,
+  hlsAudioSampleRate: null,
+  hlsAudioChannels: null,
+  playbackRate: 1,
+  measuredClockRatio: null,
+  measuredSamples: 0,
+  nativeHlsFallback: false,
+  updatedAt: 0,
+};
+const audioSummaryListeners = new Set<() => void>();
+const subscribeAudioSummary = (fn: () => void) => {
+  audioSummaryListeners.add(fn);
+  return () => { audioSummaryListeners.delete(fn); };
+};
+
+export function updatePlaybackAudioSummary(patch: Partial<PlaybackAudioSummary>) {
+  let changed = false;
+  for (const [key, value] of Object.entries(patch) as [keyof PlaybackAudioSummary, PlaybackAudioSummary[keyof PlaybackAudioSummary]][]) {
+    if (key !== "updatedAt" && audioSummary[key] !== value) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return;
+  audioSummary = { ...audioSummary, ...patch, updatedAt: Date.now() };
+  audioSummaryListeners.forEach(fn => fn());
+}
+
+export function getPlaybackAudioSummary(): PlaybackAudioSummary {
+  return audioSummary;
+}
+
+export const usePlaybackAudioSummary = () => useSyncExternalStore(subscribeAudioSummary, () => audioSummary);
+
+/** Read non-PII Android AudioManager hardware output metadata via bound bridge receiver. */
+export function readAndroidAudioHardwareInfo(): AndroidAudioHardwareInfo | null {
+  if (typeof window === "undefined") return null;
+  const bridge = (window as Window & { __HG_ANDROID__?: { getAudioHardwareInfo?: () => string } }).__HG_ANDROID__;
+  if (!bridge || typeof bridge.getAudioHardwareInfo !== "function") return null;
+  try {
+    const raw = bridge.getAudioHardwareInfo();
+    if (!raw || typeof raw !== "string") return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const devices: AndroidAudioDeviceHardware[] = Array.isArray(parsed.devices)
+      ? parsed.devices
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+          .map((item) => ({
+            type: typeof item.type === "string" ? item.type : "unknown",
+            rates: Array.isArray(item.rates) ? item.rates.filter((r): r is number => typeof r === "number" && Number.isFinite(r)) : undefined,
+            channels: Array.isArray(item.channels) ? item.channels.filter((c): c is number => typeof c === "number" && Number.isFinite(c)) : undefined,
+          }))
+      : [];
+    return {
+      sdkInt: typeof parsed.sdkInt === "number" && Number.isFinite(parsed.sdkInt) ? parsed.sdkInt : null,
+      sampleRate: typeof parsed.sampleRate === "string" ? parsed.sampleRate.trim() : "",
+      framesPerBuffer: typeof parsed.framesPerBuffer === "string" ? parsed.framesPerBuffer.trim() : "",
+      devices,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function parseWebViewEngineInfo(): string {
+  if (typeof navigator === "undefined") return "";
+  const ua = navigator.userAgent || "";
+  const chrome = ua.match(/(?:Chrome|Chromium|Edg)\/(\d+(?:\.\d+)?)/i);
+  if (chrome) return `Chrome ${chrome[1]}`;
+  const safari = ua.match(/Version\/(\d+(?:\.\d+)?).*Safari/i);
+  if (safari) return `WebKit ${safari[1]}`;
+  return "";
+}
+
 export const usePlaybackLog = () => useSyncExternalStore(subscribe, () => state);
 export const playbackLogEnabled = () => state.enabled && !state.pending && !state.error;
 
@@ -414,6 +523,37 @@ export function usePlayerDiagnostics(
     };
     let lastHeartbeat = 0;
     let timeoutReported = 0;
+    let clockAnchor: { mediaTime: number; wallMs: number; rate: number } | null = null;
+    const resetClockAnchor = () => { clockAnchor = null; };
+    const onTimeUpdate = () => {
+      if (!current.current.active || v.paused || v.seeking || v.ended || v.readyState < 3 || !Number.isFinite(v.playbackRate) || v.playbackRate <= 0) {
+        resetClockAnchor();
+        return;
+      }
+      const now = performance.now();
+      const mediaTime = v.currentTime;
+      const rate = v.playbackRate;
+      if (!Number.isFinite(mediaTime)) return;
+      if (!clockAnchor || clockAnchor.rate !== rate || mediaTime < clockAnchor.mediaTime) {
+        clockAnchor = { mediaTime, wallMs: now, rate };
+        return;
+      }
+      const wallSec = (now - clockAnchor.wallMs) / 1000;
+      if (wallSec < 2.5) return;
+      const mediaDelta = mediaTime - clockAnchor.mediaTime;
+      if (mediaDelta > 0.2) {
+        const ratio = Math.round((mediaDelta / (wallSec * rate)) * 100) / 100;
+        if (Number.isFinite(ratio) && ratio > 0 && ratio < 20) {
+          updatePlaybackAudioSummary({
+            playbackRate: rate,
+            measuredClockRatio: ratio,
+            measuredSamples: audioSummary.measuredSamples + 1,
+          });
+          emit("player.clock_ratio", { ratio, rate, media_delta: round(mediaDelta), wall_s: round(wallSec) });
+        }
+      }
+      clockAnchor = { mediaTime, wallMs: now, rate };
+    };
     const emit = (event: string, data: Data = {}) => {
       if (playbackLogEnabled()) {
         try { tracePlayback(event, { player: id.current, ...current.current, ...mediaSnapshot(v, hlsRef.current), ...data }); } catch { /* detached or changing ranges */ }
@@ -427,6 +567,13 @@ export function usePlayerDiagnostics(
     };
     const onEvent = (e: Event) => {
       if (e.type === "loadstart" || e.type === "emptied") resetVideoFrames();
+      if (
+        e.type === "loadstart" || e.type === "emptied" || e.type === "seeking"
+        || e.type === "pause" || e.type === "waiting" || e.type === "stalled"
+        || e.type === "ended" || e.type === "ratechange"
+      ) {
+        resetClockAnchor();
+      }
       if (!playbackLogEnabled()) return;
       const p = pending.current;
       if (e.type === "seeking" && p) p.seeks++;
@@ -446,6 +593,7 @@ export function usePlayerDiagnostics(
     };
     const events = ["loadstart", "loadedmetadata", "loadeddata", "play", "pause", "playing", "waiting", "stalled", "seeking", "seeked", "ended", "error", "emptied", "abort", "ratechange", "volumechange", "canplay"];
     events.forEach(event => v.addEventListener(event, onEvent));
+    v.addEventListener("timeupdate", onTimeUpdate);
     const stateChange = () => {
       if (playbackLogEnabled()) {
         emit("player.snapshot");
@@ -507,6 +655,7 @@ export function usePlayerDiagnostics(
     return () => {
       emit("player.unmount");
       events.forEach(event => v.removeEventListener(event, onEvent));
+      v.removeEventListener("timeupdate", onTimeUpdate);
       stopHeartbeat(); unsubscribe();
       if (frame != null) v.cancelVideoFrameCallback?.(frame);
     };
@@ -531,6 +680,30 @@ export function observeHls(hls: Hls, trace: (event: string, data?: Data) => void
     }
   });
   hls.on(eventsMap.MANIFEST_PARSED, () => trace("hls.manifest", { levels: hls.levels.length }));
+  if (eventsMap.BUFFER_CODECS) {
+    hls.on(eventsMap.BUFFER_CODECS, (_event, data) => {
+      const audio = data.audio ?? data.audiovideo;
+      if (!audio) return;
+      const meta = audio.metadata as { sampleRate?: number; channelCount?: number } | undefined;
+      const codec = typeof audio.codec === "string" ? audio.codec : null;
+      const levelCodec = typeof audio.levelCodec === "string" ? audio.levelCodec : null;
+      const sampleRate = typeof meta?.sampleRate === "number" && Number.isFinite(meta.sampleRate) ? meta.sampleRate : null;
+      const channels = typeof meta?.channelCount === "number" && Number.isFinite(meta.channelCount) ? meta.channelCount : null;
+      updatePlaybackAudioSummary({
+        hlsAudioCodec: codec,
+        hlsAudioLevelCodec: levelCodec,
+        hlsAudioSampleRate: sampleRate,
+        hlsAudioChannels: channels,
+      });
+      trace("hls.buffer_codecs", {
+        audio_codec: codec,
+        audio_level_codec: levelCodec,
+        audio_sample_rate: sampleRate,
+        audio_channels: channels,
+        video_codec: data.video?.codec ?? null,
+      });
+    });
+  }
   for (const event of [eventsMap.FRAG_LOADING, eventsMap.FRAG_LOADED, eventsMap.FRAG_BUFFERED, eventsMap.FRAG_LOAD_EMERGENCY_ABORTED] as (keyof HlsListeners)[]) {
     hls.on(event, ((_event: string, data: FragLoadingData | FragLoadedData | FragBufferedData) => {
       if (!playbackLogEnabled()) return;

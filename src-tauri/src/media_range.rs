@@ -815,29 +815,33 @@ pub(crate) async fn serve_segment(
     }
 }
 
-/* ───────────── Loopback direct-media streaming passthrough (Linux / iOS) ───────────── */
+/* ───────────── Loopback direct-media streaming passthrough (Linux / iOS / Android) ───────────── */
 
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
+    target_os = "android",
     test
 ))]
 const STREAM_BODY_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
+    target_os = "android",
     test
 ))]
 const STREAM_CHUNK_TIMEOUT: Duration = Duration::from_secs(20);
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
+    target_os = "android",
     test
 ))]
 const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
+    target_os = "android",
     test
 ))]
 const MAX_UNBOUNDED_STREAM_BYTES: u64 = 512 * 1024 * 1024;
@@ -845,6 +849,7 @@ const MAX_UNBOUNDED_STREAM_BYTES: u64 = 512 * 1024 * 1024;
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
+    target_os = "android",
     test
 ))]
 pub(crate) struct StreamedSegment {
@@ -862,6 +867,7 @@ pub(crate) struct StreamedSegment {
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
+    target_os = "android",
     test
 ))]
 pub(crate) enum StreamDecision {
@@ -873,6 +879,7 @@ pub(crate) enum StreamDecision {
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
+    target_os = "android",
     test
 ))]
 enum StreamOpenOutcome {
@@ -883,6 +890,7 @@ enum StreamOpenOutcome {
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
+    target_os = "android",
     test
 ))]
 fn parse_stream_range(raw: &str) -> Option<UpstreamRange> {
@@ -921,6 +929,7 @@ fn parse_stream_range(raw: &str) -> Option<UpstreamRange> {
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
+    target_os = "android",
     test
 ))]
 fn header_content_length(resp: &reqwest::Response) -> Option<u64> {
@@ -933,6 +942,7 @@ fn header_content_length(resp: &reqwest::Response) -> Option<u64> {
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
+    target_os = "android",
     test
 ))]
 fn upstream_accepts_ranges(resp: &reqwest::Response) -> bool {
@@ -946,6 +956,7 @@ fn upstream_accepts_ranges(resp: &reqwest::Response) -> bool {
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
+    target_os = "android",
     test
 ))]
 async fn read_first_chunk(
@@ -978,6 +989,7 @@ async fn read_first_chunk(
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
+    target_os = "android",
     test
 ))]
 async fn open_stream_once(
@@ -1188,6 +1200,7 @@ async fn open_stream_once(
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
+    target_os = "android",
     test
 ))]
 pub(crate) async fn open_stream_segment(
@@ -1326,6 +1339,7 @@ pub(crate) async fn open_stream_segment(
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
+    target_os = "android",
     test
 ))]
 fn is_client_disconnect(err: &std::io::Error) -> bool {
@@ -1341,6 +1355,7 @@ fn is_client_disconnect(err: &std::io::Error) -> bool {
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
+    target_os = "android",
     test
 ))]
 fn record_stream_end(segment: &StreamedSegment, bytes: u64) {
@@ -1371,6 +1386,7 @@ fn record_stream_end(segment: &StreamedSegment, bytes: u64) {
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "ios",
+    target_os = "android",
     test
 ))]
 pub(crate) async fn pump_stream_segment(

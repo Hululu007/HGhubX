@@ -30,12 +30,14 @@ type Props = {
   autoNext?: boolean;
   skipIntroSecs?: number;
   skipOutroSecs?: number;
+  nativeHls?: boolean;
+  compatAudio?: boolean;
   onFavorite: (content: TvContent) => void | Promise<void>;
   onProgress: (progress: TvProgress, options?: { flushPeer?: boolean }) => void | Promise<void>;
   onBack: () => void;
   onMetadata?: (content: TvContent) => void;
   onPartChange?: (part: string) => void;
-  onPreferencesChange?: (preferences: { rate: number; quality: Quality }) => void | Promise<void>;
+  onPreferencesChange?: (preferences: Partial<{ rate: number; quality: Quality; nativeHls: boolean; compatAudio: boolean }>) => void | Promise<void>;
 };
 
 type Prepared = { request: string; content: TvContent; parts: TvPart[]; streams: TvStreams; serial: number; transportEpoch: number };
@@ -120,6 +122,8 @@ export default function PlayerPage({
   autoNext = true,
   skipIntroSecs = 0,
   skipOutroSecs = 0,
+  nativeHls: initialNativeHls = false,
+  compatAudio: initialCompatAudio = false,
   onFavorite,
   onProgress,
   onBack,
@@ -153,6 +157,8 @@ export default function PlayerPage({
   const [modal, setModal] = useState<"parts" | "options" | "ended" | "handoff" | null>(null);
   const [rate, setRate] = useState(initialRate);
   const [quality, setQuality] = useState<Quality>(initialQuality);
+  const [nativeHls, setNativeHls] = useState(initialNativeHls);
+  const [compatAudio, setCompatAudio] = useState(initialCompatAudio);
   const [foreground, setForeground] = useState(!document.hidden);
   const [favoritePending, setFavoritePending] = useState(false);
   const playerRootRef = useRef<HTMLElement>(null);
@@ -189,7 +195,7 @@ export default function PlayerPage({
   const blocked = preferences.blockReason(item.tags);
   const { bytesPerSec: tvSpeedBps } = useMediaSpeed(waiting && !error && !blocked);
   const mediaSrc = loaded ? (quality === "hevc" ? loaded.streams.hevc || loaded.streams.main : loaded.streams.main) : "";
-  const session = loaded ? `${request}:${loaded.serial}:${quality}` : "";
+  const session = loaded ? `${request}:${loaded.serial}:${quality}:${nativeHls ? "nat" : "hls"}:${compatAudio ? "wa" : "dir"}` : "";
   const latest = useRef({ request, session, blocked, onProgress, onMetadata, onBack, onPartChange, onPreferencesChange });
   latest.current = { request, session, blocked, onProgress, onMetadata, onBack, onPartChange, onPreferencesChange };
 
@@ -457,7 +463,7 @@ export default function PlayerPage({
       if (!wanted.current) video.current?.pause();
     } catch { /* Loaded-data/time callbacks may retry while the media is still attaching. */ }
   };
-  const persistPreferences = (next: { rate: number; quality: Quality }) => {
+  const persistPreferences = (next: Partial<{ rate: number; quality: Quality; nativeHls: boolean; compatAudio: boolean }>) => {
     setPreferenceError("");
     try {
       Promise.resolve(latest.current.onPreferencesChange?.(next)).catch(cause => {
@@ -473,6 +479,20 @@ export default function PlayerPage({
   };
   const changeRate = (next: number) => {
     setRate(next); video.current?.rate(next); persistPreferences({ rate: next, quality });
+  };
+  const toggleNativeHls = () => {
+    const next = !nativeHls;
+    persist(true); pendingRestore.current = clock.current.seconds; restoredSession.current = ""; pendingNotice.current = "";
+    setError(""); setFallbackNotice(""); setOutroCountdown(null); setPlaying(false); setWaiting(true);
+    setNativeHls(next);
+    persistPreferences({ rate, quality, nativeHls: next, compatAudio });
+  };
+  const toggleCompatAudio = () => {
+    const next = !compatAudio;
+    persist(true); pendingRestore.current = clock.current.seconds; restoredSession.current = ""; pendingNotice.current = "";
+    setError(""); setFallbackNotice(""); setOutroCountdown(null); setPlaying(false); setWaiting(true);
+    setCompatAudio(next);
+    persistPreferences({ rate, quality, nativeHls, compatAudio: next });
   };
   const toggleFavorite = async () => {
     if (favoritePending) return;
@@ -559,6 +579,8 @@ export default function PlayerPage({
             ref={video}
             src={mediaSrc}
             preferDirect={preferDirect}
+            preferNativeHls={nativeHls}
+            compatAudio={compatAudio}
             active={foreground}
             autoPlay={wanted.current}
             rate={rate}
@@ -566,6 +588,9 @@ export default function PlayerPage({
             pictureEnhancement={enhancementProp}
             diagnosticContext={diagnosticContextProp}
             className="tv-player-surface"
+            onNativeHlsFallback={() => {
+              if (currentSession(session)) setFallbackNotice(tr("tv.nativeHlsFallbackNotice"));
+            }}
             onDuration={value => restore(session, value)}
             onTime={value => {
               if (!currentSession(session)) return;
@@ -670,10 +695,12 @@ export default function PlayerPage({
             <div className="tv-player-heading">
               <h1>{item.title}</h1>
               <span>{partLabel}</span>
-              {(rate !== 1 || hevcActive || hasSkipBadge) && (
+              {(rate !== 1 || hevcActive || nativeHls || compatAudio || hasSkipBadge) && (
                 <div className="tv-player-status-badges">
                   {rate !== 1 && <span className="tv-player-badge">{rate}×</span>}
                   {hevcActive && <span className="tv-player-badge">HEVC</span>}
+                  {nativeHls && <span className="tv-player-badge">{tr("tv.nativeHlsBadge")}</span>}
+                  {compatAudio && <span className="tv-player-badge">{tr("tv.compatAudioBadge")}</span>}
                   {hasSkipBadge && (
                     <span className="tv-player-skip-pill">
                       {skipIntroSecs > 0 && autoNext && nextExists && skipOutroSecs > 0
@@ -775,7 +802,7 @@ export default function PlayerPage({
             <div role="alert">
               <p>{preferenceError}</p>
               <div data-tv-region="player-preference-retry">
-                <button data-tv-focus="player:preference-retry" onClick={() => persistPreferences({ rate, quality })}>
+                <button data-tv-focus="player:preference-retry" onClick={() => persistPreferences({ rate, quality, nativeHls, compatAudio })}>
                   {tr("tv.retrySavingSettings")}
                 </button>
               </div>
@@ -796,6 +823,15 @@ export default function PlayerPage({
             </button>
             <button data-tv-focus="player:quality:hevc" disabled={!loaded?.streams.hevc} aria-pressed={quality === "hevc"} onClick={() => changeQuality("hevc")}>
               {tr("tv.qualityHevc")}
+            </button>
+          </div>
+          <h3 id="player-compat-heading">{tr("tv.playbackCompat")}</h3>
+          <div data-tv-region="player-compat" role="group" aria-labelledby="player-compat-heading" className="tv-player-options-row">
+            <button data-tv-focus="player:native-hls" aria-pressed={nativeHls} onClick={toggleNativeHls}>
+              {tr("tv.nativeHls")}{nativeHls ? ` · ${tr("common.enabled")}` : ""}
+            </button>
+            <button data-tv-focus="player:compat-audio" aria-pressed={compatAudio} onClick={toggleCompatAudio}>
+              {tr("tv.compatAudio")}{compatAudio ? ` · ${tr("common.enabled")}` : ""}
             </button>
           </div>
           <div data-tv-region="player-options-actions" className="tv-player-options-row">

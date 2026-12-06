@@ -11,6 +11,8 @@ type PlaybackPreferences = {
   skipIntroSecs: number;
   skipOutroSecs: number;
   oledGuard: boolean;
+  nativeHls: boolean;
+  compatAudio: boolean;
 };
 const KEY = "hghubx_tv_playback_v1";
 const LEGACY_KEY = "hghubx-tv-playback-v1";
@@ -46,9 +48,11 @@ function read(): PlaybackPreferences {
       skipIntroSecs: clampSkipSecs(value.skipIntroSecs),
       skipOutroSecs: clampSkipSecs(value.skipOutroSecs),
       oledGuard: value.oledGuard === true,
+      nativeHls: value.nativeHls === true,
+      compatAudio: value.compatAudio === true,
     };
   }
-  catch { return { rate: 1, quality: "hevc", pictureEnhancement: false, autoplayNext: true, skipIntroSecs: 0, skipOutroSecs: 0, oledGuard: false }; }
+  catch { return { rate: 1, quality: "hevc", pictureEnhancement: false, autoplayNext: true, skipIntroSecs: 0, skipOutroSecs: 0, oledGuard: false, nativeHls: false, compatAudio: false }; }
 }
 let state = read();
 const listeners = new Set<() => void>();

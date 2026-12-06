@@ -100,6 +100,7 @@ const applications = matches(manifest, /<application\b[^>]*>/g);
 if (applications.length !== 1) fail("Manifest 缺少唯一 application");
 let application = setAttr(applications[0][0], "android:banner", "@drawable/hghubx_tv_banner");
 application = setAttr(application, "android:label", "@string/hghubx_tv_name");
+application = setAttr(application, "android:networkSecurityConfig", "@xml/hghubx_tv_network_security");
 manifest = replaceMatch(manifest, applications[0], application);
 
 const activities = matches(manifest, /(<activity\b[^>]*>)([\s\S]*?)(<\/activity\s*>)/g)
@@ -143,9 +144,12 @@ class MainActivity : TauriActivity() {
 }`;
 const normalize = (text) => text.trim().replace(/\s+/g, " ");
 const normalizedGenerated = normalize(generatedActivity);
-const previousTvActivityHash = "f8320e5ebd8ee76776fad2b5752f09e4a4fa04f0630f6ef28e7d28663ef20c6f";
+const previousTvActivityHashes = new Set([
+  "f8320e5ebd8ee76776fad2b5752f09e4a4fa04f0630f6ef28e7d28663ef20c6f",
+  "f7098b66e46eb972a01fb90e98a47a7baddfa8cc97a6a7b3eed7e7dddce046d9",
+]);
 if (![templateActivity, tvActivity].some((expected) => normalize(expected) === normalizedGenerated) &&
-    createHash("sha256").update(normalizedGenerated).digest("hex") !== previousTvActivityHash) {
+    !previousTvActivityHashes.has(createHash("sha256").update(normalizedGenerated).digest("hex"))) {
   fail("MainActivity 与已知 Tauri 模板不同，请审阅原生改动后更新 TV patch");
 }
 

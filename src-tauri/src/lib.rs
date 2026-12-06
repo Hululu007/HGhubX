@@ -7,7 +7,7 @@ pub(crate) mod i18n_err;
 mod i18n_packs;
 #[cfg(target_os = "ios")]
 mod ios_layout;
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 mod ios_media_http;
 #[cfg(target_os = "ios")]
 mod ios_media_session;
@@ -46,15 +46,16 @@ mod updater;
 use api::Api;
 use tauri::Manager;
 
-/// AVFoundation loads media outside WKWebView's custom protocol handler.
-/// Start its loopback bridge only when an iOS native player requests it.
+/// AVFoundation (iOS) and opt-in Android TV native HLS playback load media
+/// outside the WebView's custom protocol handler. Start the capability-protected
+/// loopback bridge only when a native player requests it.
 #[tauri::command]
 async fn media_http_origin() -> Result<String, String> {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         ios_media_http::origin().await
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         Err(i18n_err::key("error.mediaHttpIosOnly"))
     }
